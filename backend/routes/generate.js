@@ -9,43 +9,75 @@ router.post('/start', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
 
     const { idea, language, niche, chapters, length, tools, humanize, grammarCheck } = req.body;
-    const apiKey = process.env.OPENROUTER_API_KEY;
+    const openRouterKey = process.env.OPENROUTER_API_KEY;
+    const openAIKey = process.env.OPENAI_API_KEY;
 
     const sendEvent = (type, data) => {
         res.write(`data: ${JSON.stringify({ type, data })}\n\n`);
     };
 
-    if (!apiKey || apiKey === 'your_openrouter_api_key_here') {
-        sendEvent('error', { message: 'OpenRouter API key is missing or invalid. Please check your .env file.' });
+    // Check if at least one valid key is present (not the placeholder)
+    const isOpenRouterValid = openRouterKey && openRouterKey !== 'your_openrouter_api_key_here';
+    const isOpenAIValid = openAIKey && openAIKey !== 'your_openai_api_key_here';
+
+    if (!isOpenRouterValid && !isOpenAIValid) {
+        sendEvent('error', { message: 'Missing API key. Please provide either an OpenAI or OpenRouter key in your .env file.' });
         return res.end();
     }
 
     try {
-        const callOpenRouter = async (prompt, systemPrompt = "You are an expert book author.") => {
-            const response = await axios.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                {
-                    model: "google/gemini-2.5-flash", // Good for speed and length. Replace if preferred.
-                    messages: [
-                        { role: "system", content: systemPrompt },
-                        { role: "user", content: prompt }
-                    ],
-                    temperature: 0.7,
-                },
-                {
-                    headers: {
-                        "Authorization": `Bearer ${apiKey}`,
-                        "HTTP-Referer": "http://localhost:5173", // Replace with actual domain later
-                        "X-Title": "ParadiseWriteAI",
+        const callAI = async (prompt, systemPrompt = "You are an expert book author.") => {
+            // Determine which key to use and which provider it belongs to
+            let usedKey = isOpenAIValid ? openAIKey : openRouterKey;
+            let isDirectOpenAI = isOpenAIValid && !openAIKey.startsWith('sk-or-v1-');
+
+            if (isDirectOpenAI) {
+                // Direct OpenAI Call
+                const response = await axios.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    {
+                        model: "gpt-4o", 
+                        messages: [
+                            { role: "system", content: systemPrompt },
+                            { role: "user", content: prompt }
+                        ],
+                        temperature: 0.7,
+                    },
+                    {
+                        headers: {
+                            "Authorization": `Bearer ${usedKey}`,
+                            "Content-Type": "application/json"
+                        }
                     }
-                }
-            );
-            return response.data.choices[0].message.content;
+                );
+                return response.data.choices[0].message.content;
+            } else {
+                // OpenRouter Call (Fallback or if key is sk-or-v1-)
+                const response = await axios.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    {
+                        model: "google/gemini-2.5-flash",
+                        messages: [
+                            { role: "system", content: systemPrompt },
+                            { role: "user", content: prompt }
+                        ],
+                        temperature: 0.7,
+                    },
+                    {
+                        headers: {
+                            "Authorization": `Bearer ${usedKey}`,
+                            "HTTP-Referer": "https://paradisewrite.digital", 
+                            "X-Title": "ParadiseWriteAI",
+                        }
+                    }
+                );
+                return response.data.choices[0].message.content;
+            }
         };
 
         sendEvent('status', { message: 'Generating Book Title...' });
         const titlePrompt = `Generate a compelling, professional, and catchy title for a non-fiction book about: "${idea}". The niche is "${niche}". Language: ${language}. Return ONLY the title strings, no quotes, no extra text.`;
-        const title = (await callOpenRouter(titlePrompt)).trim().replace(/["']/g, '');
+        const title = (await callAI(titlePrompt)).trim().replace(/["']/g, '');
         sendEvent('title', { title });
 
         sendEvent('status', { message: 'Structuring Outline...' });
@@ -54,7 +86,7 @@ router.post('/start', async (req, res) => {
         Format the response as a simple numbered list, starting with "1. Introduction" and ending with "${chapterCount}. Conclusion".
         Return ONLY the list of chapter titles, string by string, one per line. No other text.`;
 
-        const outlineText = await callOpenRouter(outlinePrompt);
+        const outlineText = await callAI(outlinePrompt);
         const outline = outlineText.split('\n').map(line => line.replace(/^\d+\.\s*/, '').trim()).filter(line => line.length > 0);
 
         // Ensure we don't exceed requested chapters in case AI hallucinated more
@@ -83,7 +115,7 @@ router.post('/start', async (req, res) => {
             Generate exactly ${subTopicsPerChapter} main sub-topics that will comprehensively cover this chapter.
             Return ONLY a numbered list of the sub-topics, string by string, one per line. No other text.`;
 
-            const subOutlineText = await callOpenRouter(subOutlinePrompt);
+            const subOutlineText = await callAI(subOutlinePrompt);
             const subTopics = subOutlineText.split('\n').map(line => line.replace(/^\d+\.\s*/, '').trim()).filter(line => line.length > 0).slice(0, subTopicsPerChapter);
 
             let chapterContent = `## ${finalOutline[i]}\n\n`;
@@ -106,7 +138,7 @@ router.post('/start', async (req, res) => {
                 Expand thoroughly on all relevant concepts, provide examples, case studies, and deep analysis. Do NOT be brief.
                 Return ONLY the content for this sub-topic. Use Markdown for formatting (use H3 "###" for the sub-topic title, lists, bold text).`;
 
-                const sectionContent = await callOpenRouter(sectionPrompt);
+                const sectionContent = await callAI(sectionPrompt);
 
                 // Ensure section has proper heading if AI omitted it
                 if (!sectionContent.trim().startsWith('###')) {
